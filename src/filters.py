@@ -40,7 +40,7 @@ class ProductFilter:
         if product_country is None:
             return False
         
-        return self.country == product_country
+        return self.country.lower() == product_country.lower()
     
     def is_matching(self, product: Dict) -> bool:
         return (
