@@ -1,29 +1,31 @@
-import requests
+import aiohttp
+import asyncio
 import config
 from typing import Optional
+import json
 
 
 class WbParser:
     def __init__(self, headers: dict):
-        self.session = requests.Session()
-        self.session.headers.update(headers)
+        self.headers = headers
 
-    def fetch_products(self, url: str, params: dict) -> Optional[list[dict]]:
-        res = self.session.get(url, params=params)
+    async def fetch_products(self, url: str, params: dict) -> Optional[list[dict]]:
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.get(url, params=params) as res:
+                if res.status != 200:
+                    print(f"Ошибка запроса: {res.status}")
+                    return None
 
-        if res.status_code != 200:
-            print(f"Ошибка запроса: {res.status_code}")
-            return None
+                text = await res.text()
+                data = json.loads(text)
 
-        data = res.json()
+                if "products" not in data:
+                    print("Нет ключа 'products' в ответе")
+                    return None
 
-        if "products" not in data:
-            print("Нет ключа 'products' в ответе")
-            return None
-
-        return data["products"]
+                return data["products"]
         
-    def find_basket(self, product_id: int) -> Optional[str]:
+    async def find_basket(self, product_id: int) -> Optional[str]:
         part = product_id // 1000
         vol = part // 100
         product_id_cut = product_id // 1000000
@@ -32,16 +34,17 @@ class WbParser:
             if product_id_cut in basket_range:
                 return basket
         
-        for basket in range(1, 51):
-            basket_str = f"{basket:02d}"
-            url = f"https://basket-{basket_str}.wbbasket.ru/vol{vol}/part{part}/{product_id}/images/big/1.webp"
-    
-            try:
-                res = self.session.head(url, timeout=2)
-                if res.status_code == 200:
-                    return basket_str
-            except:
-                continue
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            for basket in range(1, 51):
+                basket_str = f"{basket:02d}"
+                url = f"https://basket-{basket_str}.wbbasket.ru/vol{vol}/part{part}/{product_id}/images/big/1.webp"
+        
+                try:
+                    async with session.head(url, timeout=aiohttp.ClientTimeout(total=2)) as res:
+                        if res.status == 200:
+                            return basket_str
+                except:
+                    continue
         
         return None
 
@@ -74,18 +77,18 @@ class WbParser:
         
         return None
     
-    def fetch_card_data(self, product_id: int, basket: str) -> Optional[dict]:
+    async def fetch_card_data(self, product_id: int, basket: str) -> Optional[dict]:
         part = product_id // 1000
         vol = part // 100
         url = f"https://basket-{basket}.wbbasket.ru/vol{vol}/part{part}/{product_id}/info/ru/card.json"
         
-        res = self.session.get(url)
-        
-        if res.status_code != 200:
-            print(f"Ошибка загрузки карточки товара {product_id}: {res.status_code}")
-            return None
-        
-        return res.json()
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.get(url) as res:
+                if res.status != 200:
+                    print(f"Ошибка загрузки карточки товара {product_id}: {res.status}")
+                    return None
+                
+                return await res.json()
     
     def build_product_data(self, product: dict, basket: Optional[str], card_data: Optional[dict]) -> dict:
         product_id = product.get("id")
@@ -117,19 +120,19 @@ class WbParser:
             "Количество отзывов": product.get("feedbacks"),
         }
     
-    def fetch_product_details(self, product: dict) -> dict:
+    async def fetch_product_details(self, product: dict) -> dict:
         product_id = product.get("id")
-        basket = self.find_basket(product_id)
+        basket = await self.find_basket(product_id)
         
         if not basket:
             print(f"Не удалось найти basket для товара {product_id}")
             return self.build_product_data(product, None, None)
         
-        card_data = self.fetch_card_data(product_id, basket)
+        card_data = await self.fetch_card_data(product_id, basket)
         return self.build_product_data(product, basket, card_data)
 
-    def run(self, url: str, params: dict, limit: int = None) -> list[dict]:
-        products_catalog = self.fetch_products(url, params)
+    async def run(self, url: str, params: dict, limit: int = None) -> list[dict]:
+        products_catalog = await self.fetch_products(url, params)
         
         if products_catalog is None:
             print("Не удалось получить список товаров")
@@ -138,10 +141,7 @@ class WbParser:
         if limit is not None:
             products_catalog = products_catalog[:limit]
         
-        products = []
-        for product in products_catalog:
-            product_data = self.fetch_product_details(product)
-            if product_data:
-                products.append(product_data)
+        tasks = [self.fetch_product_details(product) for product in products_catalog]
+        products = await asyncio.gather(*tasks)
         
-        return products
+        return [p for p in products if p]
